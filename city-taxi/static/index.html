@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>CityTaxi — Сервис поездок</title>
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; background: #f3f4f6; color: #1f2937; max-width: 720px; margin: 30px auto; padding: 0 15px; }
+        .card { background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.06); margin-bottom: 20px; }
+        h1, h2, h3 { margin-top: 0; }
+        input, select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #d1d5db; font-size: 14px; margin-bottom: 10px; }
+        input, select { width: 100%; box-sizing: border-box; }
+        button { background: #2563eb; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+        button:hover { background: #1d4ed8; }
+        button.danger { background: #dc2626; }
+        button.success { background: #16a34a; }
+        .row { display: flex; gap: 10px; }
+        .badge { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: bold; background: #e5e7eb; }
+        .bid-box { background: #f9fafb; border: 1px solid #e5e7eb; padding: 10px; border-radius: 8px; margin-top: 8px; display: flex; justify-content: space-between; align-items: center; }
+        .hidden { display: none; }
+        .topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
+    </style>
+</head>
+<body>
+
+<div id="auth-view" class="card">
+    <h2>🚕 CityTaxi — Вход / Регистрация</h2>
+    <input id="login-input" placeholder="Логин (минимум 3 символа)">
+    <input id="pass-input" type="password" placeholder="Пароль (минимум 4 символа)">
+    <select id="role-select">
+        <option value="client">Я пассажир</option>
+        <option value="driver">Я водитель</option>
+    </select>
+    <div class="row">
+        <button onclick="auth('login')">Войти</button>
+        <button class="success" onclick="auth('register')">Зарегистрироваться</button>
+    </div>
+</div>
+
+<div id="app-view" class="hidden">
+    <div class="topbar card">
+        <div>Вы вошли как: <b id="user-label"></b> (<span id="role-label"></span>)</div>
+        <button class="danger" onclick="logout()">Выйти</button>
+    </div>
+
+    <div id="client-panel" class="hidden">
+        <div class="card">
+            <h3>Заказать поездку</h3>
+            <input id="pickup" placeholder="Откуда (например: Ленина 15)">
+            <input id="dropoff" placeholder="Куда (например: Аэропорт)">
+            <div class="row">
+                <input id="fare" type="number" placeholder="Ваша цена (₽)">
+                <input id="comment" placeholder="Комментарий (необязательно)">
+            </div>
+            <button onclick="createRide()">Найти водителя</button>
+        </div>
+        <h3>Мои поездки</h3>
+        <div id="client-rides"></div>
+    </div>
+
+    <div id="driver-panel" class="hidden">
+        <h3>Доступные заказы</h3>
+        <div id="driver-rides"></div>
+    </div>
+</div>
+<script>
+    let token = localStorage.getItem('taxi_token');
+    let role = localStorage.getItem('taxi_role');
+    let login = localStorage.getItem('taxi_login');
+    let socket = null;
+
+    function init() {
+        if (!token) return;
+        document.getElementById('auth-view').classList.add('hidden');
+        document.getElementById('app-view').classList.remove('hidden');
+        document.getElementById('user-label').innerText = login;
+        document.getElementById('role-label').innerText = role === 'client' ? 'Пассажир' : 'Водитель';
+
+        if (role === 'client') {
+            document.getElementById('client-panel').classList.remove('hidden');
+            loadClientRides();
+        } else {
+            document.getElementById('driver-panel').classList.remove('hidden');
+            loadDriverFeed();
+        }
+        connectWS();
+    }
+
+    function connectWS() {
+        const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+        socket = new WebSocket(`${proto}://${location.host}/ws?token=${token}`);
+        socket.onmessage = () => {
+            if (role === 'client') loadClientRides();
+            else loadDriverFeed();
+        };
+    }
+
+    async function api(url, method = 'GET', body = null) {
+        const opts = { method, headers: { 'Content-Type': 'application/json' } };
+        if (token) opts.headers['Authorization'] = `Bearer ${token}`;
+        if (body) opts.body = JSON.stringify(body);
+        const res = await fetch(url, opts);
+        const data = await res.json();
+        if (!res.ok) {
+            alert(data.detail || 'Ошибка запроса');
+            throw new Error(data.detail);
+        }
+        return data;
+    }
+
+    async function auth(mode) {
+        const l = document.getElementById('login-input').value;
+        const p = document.getElementById('pass-input').value;
+        const r = document.getElementById('role-select').value;
+        const data = await api(`/api/auth/${mode}`, 'POST', { login: l, password: p, account_type: r });
+        token = data.access_token;
+        role = data.account_type;
+        login = data.login;
+        localStorage.setItem('taxi_token', token);
+        localStorage.setItem('taxi_role', role);
+        localStorage.setItem('taxi_login', login);
+        init();
+    }
+
+    function logout() {
+        localStorage.clear();
+        if (socket) socket.close();
+        location.reload();
+    }
+
+    async function createRide() {
+        await api('/api/rides', 'POST', {
+            pickup_address: document.getElementById('pickup').value,
+            dropoff_address: document.getElementById('dropoff').value,
+            fare: Number(document.getElementById('fare').value),
+            comment: document.getElementById('comment').value
+        });
+        document.getElementById('pickup').value = '';
+        document.getElementById('dropoff').value = '';
+        document.getElementById('fare').value = '';
+        document.getElementById('comment').value = '';
+        loadClientRides();
+    }
+
+    async function loadClientRides() {
+        const rides = await api('/api/rides/client-history');
+        const box = document.getElementById('client-rides');
+        box.innerHTML = rides.map(r => `
+            <div class="card">
+                <div class="topbar">
+                    <b>${r.pickup_address} → ${r.dropoff_address}</b>
+                    <span class="badge">${r.state}</span>
+                </div>
+                <div>Цена: <b>${r.fare} ₽</b> ${r.comment ? `| Комментарий: <i>${r.comment}</i>` : ''}</div>
+                ${r.state === 'searching' ? `
+                    <div style="margin-top:10px;">
+                        ${r.bids.length ? '<b>Предложения водителей:</b>' : '<i>Ожидаем отклики водителей...</i>'}
+                        ${r.bids.map(b => `
+                            <div class="bid-box">
+                                <span>Водитель <b>${b.driver_login}</b>: ${b.proposed_fare} ₽ (подача ${b.arrival_minutes} мин)</span>
+                                <button class="success" style="margin:0" onclick="confirmBid(${r.id}, ${b.id})">Выбрать</button>
+                            </div>
+                        `).join('')}
+                        <button class="danger" style="margin-top:10px" onclick="cancelRide(${r.id})">Отменить поездку</button>
+                    </div>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    async function confirmBid(rideId, bidId) {
+        await api(`/api/rides/${rideId}/confirm-bid/${bidId}`, 'POST');
+        loadClientRides();
+    }
+
+    async function cancelRide(rideId) {
+        await api(`/api/rides/${rideId}/cancel`, 'POST');
+        loadClientRides();
+    }
+
+    async function loadDriverFeed() {
+        const rides = await api('/api/rides/driver-feed');
+        const box = document.getElementById('driver-rides');
+        box.innerHTML = rides.map(r => `
+            <div class="card">
+                <div class="topbar">
+                    <b>${r.pickup_address} → ${r.dropoff_address}</b>
+                    <span class="badge">${r.state}</span>
+                </div>
+                <div>Предложенная цена: <b>${r.fare} ₽</b> ${r.comment ? `| <i>${r.comment}</i>` : ''}</div>
+                ${r.state === 'searching' && !r.bid_sent ? `
+                    <div class="row" style="margin-top:10px">
+                        <input id="price-${r.id}" type="number" value="${r.fare}" placeholder="Ваша цена">
+                        <input id="eta-${r.id}" type="number" value="5" placeholder="Мин. подачи">
+                        <button onclick="sendBid(${r.id})">Откликнуться</button>
+                    </div>
+                ` : ''}
+                ${r.bid_sent && r.state === 'searching' ? '<p><i>Отклик отправлен, ждём выбора пассажира</i></p>' : ''}
+                ${r.assigned_to_me && r.state === 'active' ? `
+                    <button class="success" style="margin-top:10px" onclick="finishRide(${r.id})">Завершить поездку</button>
+                ` : ''}
+            </div>
+        `).join('');
+    }
+
+    async function sendBid(rideId) {
+        const fare = Number(document.getElementById(`price-${rideId}`).value);
+        const eta = Number(document.getElementById(`eta-${rideId}`).value);
+        await api(`/api/rides/${rideId}/bids`, 'POST', { proposed_fare: fare, arrival_minutes: eta });
+        loadDriverFeed();
+    }
+
+    async function finishRide(rideId) {
+        await api(`/api/rides/${rideId}/finish`, 'POST');
+        loadDriverFeed();
+    }
+
+    init();
+</script>
+</body>
+</html>
